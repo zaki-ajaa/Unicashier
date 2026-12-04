@@ -1,11 +1,14 @@
 <?php
-// Konfigurasi lokal XAMPP. Ubah bila MySQL memakai port/password berbeda.
+// Di Vercel nilai dibaca dari Environment Variables; di XAMPP memakai nilai cadangan (default).
+// JANGAN menulis password database cloud di file ini.
 return [
-    'host' => '127.0.0.1',
-    'port' => 3306,
-    'database' => 'unicashier',
-    'username' => 'root',
-    'password' => '',
+    'host' => getenv('DB_HOST') ?: '127.0.0.1',
+    'port' => (int)(getenv('DB_PORT') ?: 3306),
+    'database' => getenv('DB_NAME') ?: 'unicashier',
+    'username' => getenv('DB_USER') ?: 'root',
+    'password' => getenv('DB_PASSWORD') ?: '',
+    // true untuk database cloud (TiDB mewajibkan koneksi TLS)
+    'ssl' => getenv('DB_SSL') === 'true',
     // Konteks demo (BELUM ADA LOGIN). ID dari database/03_demo_data.sql pada database baru.
     'demo_usaha_id' => 1,
     'demo_cabang_id' => 1,
@@ -21,5 +24,5 @@ return [
     // Zona waktu sesi database (WIB). Samakan dengan zona waktu usaha.
     'db_timezone' => '+07:00',
     // Jumlah maksimum transaksi (12 bulan terakhir) yang dimuat ke dashboard.
-    'state_max_transaksi' => 15000,
+    'state_max_transaksi' => (int)(getenv('STATE_MAX_TRANSAKSI') ?: 2000),
 ];
