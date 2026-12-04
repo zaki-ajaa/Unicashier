@@ -12,7 +12,6 @@
 -- Data bersifat fiktif. Stok dan riwayat dibuat lewat trigger asli (trg_detail_transaksi_ai,
 -- trg_transaksi_status_au) agar konsisten dengan aturan basis data.
 -- =====================================================================
-USE unicashier;
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 TRUNCATE TABLE log_aktivitas; TRUNCATE TABLE detail_closing; TRUNCATE TABLE riwayat_status_transaksi;

@@ -2,7 +2,6 @@
 -- Jalankan setelah 01_unicashier_schema.sql dan 02_modul_layar_dan_kafe.sql.
 -- Akun demo bisa login (hash bcrypt): owner@unicashier.test / owner123; admin@, dina@, raka@unicashier.test / kasir123.
 -- GANTI kata sandi ini sebelum dipakai di luar uji lokal.
-USE unicashier;
 SET NAMES utf8mb4;
 
 INSERT INTO usaha (nama_usaha,email,telepon,alamat,mata_uang,status)

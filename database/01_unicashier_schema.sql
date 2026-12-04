@@ -2,9 +2,6 @@
 -- Target: MySQL 8.0.21+ atau MariaDB 10.4+ (XAMPP) / InnoDB / utf8mb4
 -- Catatan: jalankan pada database kosong. Uji dahulu di lingkungan development.
 
-CREATE DATABASE IF NOT EXISTS unicashier
-  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE unicashier;
 
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
