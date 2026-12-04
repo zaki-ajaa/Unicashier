@@ -76,7 +76,7 @@ const UC_PECAHAN = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500];
 function shift_open_row(PDO $db, array $c, bool $share = false): ?array {
     $sql = "SELECT s.id_shift, s.id_pengguna, s.kas_awal, UNIX_TIMESTAMP(s.waktu_buka)*1000 AS at_ms, u.nama_lengkap
             FROM shift_kasir s JOIN pengguna u ON u.id_pengguna=s.id_pengguna
-            WHERE s.id_cabang=? AND s.status='terbuka' ORDER BY s.waktu_buka DESC, s.id_shift DESC LIMIT 1" . ($share ? ' LOCK IN SHARE MODE' : '');
+            WHERE s.id_cabang=? AND s.status='terbuka' ORDER BY s.waktu_buka DESC, s.id_shift DESC LIMIT 1" . ($share ? ' FOR UPDATE' : '');
     $st = $db->prepare($sql);
     $st->execute([$c['cabang']]);
     $r = $st->fetch();
@@ -96,7 +96,7 @@ function shift_open(array $d, array $c): array {
     return with_tx(function (PDO $db) use ($kas, $cat, $c) {
         // Kunci baris cabang agar dua permintaan "buka shift" serentak tidak lolos bersamaan.
         $db->prepare('SELECT id_cabang FROM cabang WHERE id_cabang=? FOR UPDATE')->execute([$c['cabang']]);
-        $cur = shift_open_row($db, $c);
+        $cur = shift_open_row($db, $c, true);
         if ($cur) throw new HttpError(409, 'SHIFT_SUDAH_TERBUKA', 'Shift sudah terbuka (oleh ' . $cur['nama_lengkap'] . '). Tutup shift tersebut terlebih dahulu.');
         $db->prepare("INSERT INTO shift_kasir(id_cabang,id_pengguna,waktu_buka,kas_awal,catatan_buka,status) VALUES(?,?,NOW(),?,?,'terbuka')")
            ->execute([$c['cabang'], $c['user_id'], dec(cents($kas)), $cat]);

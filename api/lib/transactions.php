@@ -4,7 +4,7 @@ require_once __DIR__ . '/shifts_stock.php';
 
 /**
  * ALUR PESANAN (tanpa payment gateway):
- *   1. Pesanan dibuat  -> status Menunggu, stok langsung dikurangi (trigger DB), belum ada pembayaran tercatat.
+ *   1. Pesanan dibuat  -> status Menunggu, stok langsung dikurangi (oleh PHP), belum ada pembayaran tercatat.
  *   2. Pembayaran terjadi DI LUAR sistem (uang tunai / perangkat QRIS / EDC / transfer).
  *   3. Kasir mengonfirmasi -> baris pembayaran dicatat, status Selesai.
  *   Menunggu -> Dibatalkan (stok kembali) | Selesai -> Refund atau Dibatalkan (void; khusus Owner; stok kembali).
@@ -13,9 +13,30 @@ require_once __DIR__ . '/shifts_stock.php';
 const UC_METODE = ['Tunai', 'QRIS', 'Transfer', 'Kartu'];
 
 function tx_next_number(PDO $db, int $cabang, string $jenis, string $tanggal): int {
-    $db->prepare('INSERT INTO penomoran(id_cabang,jenis,tanggal,terakhir) VALUES(?,?,?,LAST_INSERT_ID(1))
-                  ON DUPLICATE KEY UPDATE terakhir=LAST_INSERT_ID(terakhir+1)')->execute([$cabang, $jenis, $tanggal]);
-    return (int)$db->query('SELECT LAST_INSERT_ID()')->fetchColumn();
+    $db->prepare('INSERT INTO penomoran(id_cabang,jenis,tanggal,terakhir) VALUES(?,?,?,1)
+                  ON DUPLICATE KEY UPDATE terakhir=terakhir+1')->execute([$cabang, $jenis, $tanggal]);
+    $st = $db->prepare('SELECT terakhir FROM penomoran WHERE id_cabang=? AND jenis=? AND tanggal=? FOR UPDATE');
+    $st->execute([$cabang, $jenis, $tanggal]);
+    return (int)$st->fetchColumn();
+}
+
+/** Cek, kurangi, dan catat stok untuk satu baris penjualan (pengganti trigger). Wajib di dalam transaksi DB. */
+function tx_stock_deduct(PDO $db, int $cabang, int $pid, float $qty, int $idTx, int $userId): void {
+    $st = $db->prepare('SELECT jumlah_stok FROM stok_cabang WHERE id_cabang=? AND id_produk=? FOR UPDATE');
+    $st->execute([$cabang, $pid]);
+    $row = $st->fetch();
+    $before = $row ? (float)$row['jumlah_stok'] : 0.0;
+    $after = round($before - $qty, 3);
+    if (!$row || $after < 0) throw new HttpError(409, 'STOK_KURANG', 'Stok tidak mencukupi pada cabang transaksi', ['id_produk'=>$pid, 'stok'=>$before]);
+    $db->prepare('UPDATE stok_cabang SET jumlah_stok=? WHERE id_cabang=? AND id_produk=?')->execute([$after, $cabang, $pid]);
+    $db->prepare("INSERT INTO riwayat_stok(id_cabang,id_produk,id_pengguna,tipe,jumlah_perubahan,stok_sebelum,stok_sesudah,referensi_tipe,referensi_id,catatan)
+        VALUES(?,?,?,'penjualan',?,?,?,'transaksi',?,'Pengurangan stok dari penjualan')")->execute([$cabang, $pid, $userId, -$qty, $before, $after, $idTx]);
+}
+
+/** Catat perubahan status transaksi (pengganti trigger). */
+function tx_log_status(PDO $db, int $idTx, string $lama, string $baru, int $userId, ?string $alasan = null): void {
+    $db->prepare('INSERT INTO riwayat_status_transaksi(id_transaksi,status_sebelumnya,status_baru,id_pengguna,alasan) VALUES(?,?,?,?,?)')
+       ->execute([$idTx, $lama, $baru, $userId, $alasan]);
 }
 
 /** Validasi & normalisasi daftar pembayaran; total alokasi harus sama persis dengan tagihan. */
@@ -49,6 +70,7 @@ function tx_confirm_locked(PDO $db, array $c, array $t, array $payments, array $
     foreach ($rows as $r) $ins->execute([$t['id_transaksi'], $r['metode'], dec($r['alok']), dec($r['terima']), dec($r['kembali']), $r['ref'], $shift['id_shift']]);
     $db->prepare("UPDATE transaksi SET status='Selesai', dikonfirmasi_pada=NOW(), id_pengguna_konfirmasi=? WHERE id_transaksi=?")
        ->execute([$c['user_id'], $t['id_transaksi']]);
+    tx_log_status($db, (int)$t['id_transaksi'], 'Menunggu', 'Selesai', $c['user_id']);
     audit('transaksi.konfirmasi', 'transaksi', (int)$t['id_transaksi'], ['nomor'=>$t['nomor_transaksi'], 'total'=>(float)$t['total_akhir'],
         'metode'=>array_column($rows, 'metode')]);
 }
@@ -95,7 +117,7 @@ function tx_create(array $d, array $c): array {
             if (!$shift) throw new HttpError(409, 'SHIFT_BELUM_DIBUKA', 'Shift kasir belum dibuka.');
             if ($src === 'kasir' && (int)$shift['id_pengguna'] !== $c['user_id']) throw new HttpError(409, 'SHIFT_BELUM_DIBUKA', 'Shift saat ini dibuka oleh ' . $shift['nama_lengkap'] . '. Buka shift atas nama Anda.');
             $ph = implode(',', array_fill(0, count($merged), '?'));
-            $q = $db->prepare("SELECT id_produk,nama_produk,sku,harga_jual,harga_modal FROM produk WHERE id_usaha=? AND status='aktif' AND id_produk IN ($ph)");
+            $q = $db->prepare("SELECT id_produk,nama_produk,sku,harga_jual,harga_modal,pakai_stok FROM produk WHERE id_usaha=? AND status='aktif' AND id_produk IN ($ph)");
             $q->execute(array_merge([$c['usaha']], array_keys($merged)));
             $prod = [];
             foreach ($q->fetchAll() as $r) $prod[(int)$r['id_produk']] = $r;
@@ -121,9 +143,10 @@ function tx_create(array $d, array $c): array {
                ->execute([$nomor, $c['usaha'], $c['cabang'], $shift['id_shift'], $maker, $pemesan, dec($sub), $dt, dec(cents($dv)), dec($disc), dec($total), $note, $method, $src, $antrean, $key]);
             $idTx = (int)$db->lastInsertId();
             $ins = $db->prepare('INSERT INTO detail_transaksi(id_transaksi,id_produk,nama_produk_snapshot,sku_snapshot,jumlah,harga_satuan,harga_modal_snapshot,subtotal_baris,total_baris) VALUES(?,?,?,?,?,?,?,?,?)');
-            foreach ($merged as $pid => $qty) { // trigger trg_detail_transaksi_ai mengurangi stok & menolak bila kurang
+            foreach ($merged as $pid => $qty) {
                 $p = $prod[$pid];
                 $ins->execute([$idTx, $pid, $p['nama_produk'], $p['sku'], $qty, $p['harga_jual'], $p['harga_modal'], dec($lines[$pid]), dec($lines[$pid])]);
+                if ((int)$p['pakai_stok']) tx_stock_deduct($db, $c['cabang'], $pid, (float)$qty, $idTx, $c['user_id']);
             }
             if ($confirm !== null) {
                 $t = ['id_transaksi'=>$idTx, 'nomor_transaksi'=>$nomor, 'status'=>'Menunggu', 'total_akhir'=>dec($total)];
@@ -176,6 +199,7 @@ function tx_cancel(string $nomor, string $aksi, array $d, array $c): array {
         stock_restore($db, (int)$t['id_cabang'], (int)$t['id_transaksi'], $aksi === 'refund' ? 'refund' : 'void', $alasan, $c['user_id']);
         if ($aksi !== 'batal') $db->prepare("UPDATE pembayaran SET status='dikembalikan' WHERE id_transaksi=? AND status='berhasil'")->execute([$t['id_transaksi']]);
         $db->prepare('UPDATE transaksi SET status=?, alasan_pembatalan=? WHERE id_transaksi=?')->execute([$baru, $alasan, $t['id_transaksi']]);
+        tx_log_status($db, (int)$t['id_transaksi'], $t['status'], $baru, $c['user_id'], $alasan);
         audit('transaksi.' . $aksi, 'transaksi', (int)$t['id_transaksi'], ['nomor'=>$nomor, 'alasan'=>$alasan, 'total'=>(float)$t['total_akhir']]);
     });
     return tx_find($c, $nomor);

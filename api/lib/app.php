@@ -8,6 +8,7 @@
  * hanya untuk uji lokal: peran dipilih lewat header X-Demo-Role (Admin|Owner).
  */
 require_once __DIR__ . '/../response.php';
+require_once __DIR__ . '/session.php';
 
 class HttpError extends Exception {
     public $status; public $codeName; public $details;
@@ -28,17 +29,22 @@ function pdo(): PDO {
     if ($p !== null) return $p;
     $c = cfg();
     $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['host'], $c['port'], $c['database']);
+    $opt = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES => false,
+    ];
+    if (!empty($c['ssl'])) {
+        $opt[PDO::MYSQL_ATTR_SSL_CA] = '/etc/ssl/certs/ca-certificates.crt';
+        $opt[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+    }
     try {
-        $p = new PDO($dsn, $c['username'], $c['password'], [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        $p = new PDO($dsn, $c['username'], $c['password'], $opt);
         $tz = preg_match('/^[+-]\d{2}:\d{2}$/', $c['db_timezone'] ?? '') ? $c['db_timezone'] : '+07:00';
         $p->exec("SET time_zone = '$tz'");
     } catch (PDOException $e) {
         error_log('UniCashier koneksi gagal: ' . $e->getMessage());
-        fail(500, 'DB_TIDAK_TERHUBUNG', 'Koneksi MySQL gagal. Periksa XAMPP dan api/config.php.');
+        fail(500, 'DB_TIDAK_TERHUBUNG', 'Koneksi database gagal. Periksa pengaturan database.');
     }
     return $p;
 }
@@ -87,7 +93,11 @@ function auth_mode(): string { return (cfg()['auth_mode'] ?? 'login') === 'demo'
 function auth_start(): void {
     if (session_status() === PHP_SESSION_ACTIVE) return;
     session_name('UNICASHIER');
-    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+    $https = ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax', 'secure' => $https]);
+    // Server Vercel bisa mati/berganti kapan saja, jadi sesi disimpan di database, bukan file.
+    ini_set('session.use_strict_mode', '1');
+    session_set_save_handler(new DbSessionHandler(), true);
     session_start();
 }
 

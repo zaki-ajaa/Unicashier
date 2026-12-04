@@ -13,7 +13,9 @@ run_api(function () {
         $id = with_tx(function (PDO $db) use ($c, $f, $cat, $stokAwal) {
             $db->prepare("INSERT INTO produk(id_usaha,id_kategori,sku,barcode,nama_produk,deskripsi,harga_jual,harga_modal,pakai_stok,stok_minimum,satuan,kode_visual,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'aktif')")
                ->execute([$c['usaha'], $cat, $f['sku'], $f['barcode'], $f['nama'], $f['desc'], $f['harga'], $f['modal'], $f['track'], $f['min'], $f['unit'], $f['visual'] ?: initials($f['nama'])]);
-            $id = (int)$db->lastInsertId(); // trigger trg_produk_ai membuat baris stok 0 untuk setiap cabang
+            $id = (int)$db->lastInsertId();
+            // Baris stok 0 untuk setiap cabang (pengganti trigger)
+            $db->prepare('INSERT INTO stok_cabang(id_cabang,id_produk,jumlah_stok) SELECT id_cabang,?,0 FROM cabang WHERE id_usaha=?')->execute([$id, $c['usaha']]);
             if ($f['track'] && $stokAwal > 0) {
                 $db->prepare('SELECT id_stok FROM stok_cabang WHERE id_cabang=? AND id_produk=? FOR UPDATE')->execute([$c['cabang'], $id]);
                 $db->prepare('UPDATE stok_cabang SET jumlah_stok=? WHERE id_cabang=? AND id_produk=?')->execute([$stokAwal, $c['cabang'], $id]);

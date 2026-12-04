@@ -1,0 +1,8 @@
+FROM php:8.3-apache
+RUN docker-php-ext-install pdo_mysql \
+ && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+ && echo "ServerName localhost" >> /etc/apache2/apache2.conf
+# Hanya file web yang disalin; folder database/ dan tests/ tidak ikut online
+COPY index.html display.html *.js *.css /var/www/html/
+COPY api/ /var/www/html/api/
+EXPOSE 80
