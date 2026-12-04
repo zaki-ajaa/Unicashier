@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniCashier Systems — Kasir & Keuangan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="upgrade.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><div class="brand-mark">U</div><div class="lbl"><b>UniCashier</b><small>SYSTEMS</small></div></div>
+    <div class="workspace"><span class="store-dot"></span><div class="lbl"><b>Ruang Usaha Demo</b><small>Cabang utama</small></div></div>
+    <nav id="nav" aria-label="Navigasi utama"></nav>
+    <div class="sidebar-bottom"><button class="profile" onclick="openProfile(event)" aria-haspopup="menu" aria-label="Menu akun"><div class="avatar" id="avatarTxt">AO</div><div class="lbl"><b id="userName">…</b><small id="userRole">Admin/Kasir</small></div></button></div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn" id="navToggle" aria-label="Ciutkan atau buka menu" onclick="toggleNav()"></button>
+      <div class="breadcrumbs">Workspace <span>/</span> <b id="crumb"></b></div>
+      <div class="top-actions">
+        <label class="search"><input id="globalSearch" aria-label="Cari menu" placeholder="Cari menu…"></label>
+        <time id="clock"></time>
+        <button class="pill shiftpill" id="shiftPill" onclick="navigate('shift')"></button>
+        <button class="icon-btn" id="bellBtn" aria-label="Notifikasi" onclick="openBell(event)"></button>
+        
+      </div>
+    </header>
+    <section class="page-wrap">
+      <div class="page-heading"><div><h1 id="pageTitle"></h1><p class="muted" id="pageDesc"></p></div></div>
+      <div id="pageContent"></div>
+      <footer>© 2026 UniCashier Systems <span>Menghubungkan ke server…</span></footer>
+    </section>
+  </main>
+</div>
+<div class="modal-backdrop" id="modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><h3 id="modalTitle"></h3><button aria-label="Tutup" onclick="closeModal()">×</button></div><div id="modalBody"></div></div></div>
+<div class="menu" id="menu" role="menu"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="api-client.js"></script>
+<script src="pages-extra.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

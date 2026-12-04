@@ -1,0 +1,3 @@
+-- Modul layar lintas perangkat dan kafe belum digunakan oleh aplikasi saat ini.
+-- Tabel sesi_kasir, koneksi_layar, meja, varian, dan antrean dapur tidak dibuat.
+-- Sinkronisasi layar yang tersedia masih menggunakan BroadcastChannel/localStorage.

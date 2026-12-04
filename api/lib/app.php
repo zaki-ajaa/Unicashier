@@ -1,0 +1,197 @@
+<?php
+/**
+ * UniCashier — inti API: koneksi, konteks demo, penanganan error, helper.
+ * Kompatibel PHP 8.0+ (XAMPP) dan MySQL 8 / MariaDB 10.4+.
+ *
+ * AUTENTIKASI: mode 'login' (default) memakai sesi PHP (api/auth.php); pengguna dan peran dibaca dari database
+ * (pengguna -> anggota_usaha -> peran) dan semua aturan akses ditegakkan di server. Mode 'demo' (config auth_mode)
+ * hanya untuk uji lokal: peran dipilih lewat header X-Demo-Role (Admin|Owner).
+ */
+require_once __DIR__ . '/../response.php';
+
+class HttpError extends Exception {
+    public $status; public $codeName; public $details;
+    public function __construct(int $status, string $codeName, string $message, array $details = []) {
+        parent::__construct($message);
+        $this->status = $status; $this->codeName = $codeName; $this->details = $details;
+    }
+}
+
+function cfg(): array {
+    static $c = null;
+    if ($c === null) $c = require __DIR__ . '/../config.php';
+    return $c;
+}
+
+function pdo(): PDO {
+    static $p = null;
+    if ($p !== null) return $p;
+    $c = cfg();
+    $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['host'], $c['port'], $c['database']);
+    try {
+        $p = new PDO($dsn, $c['username'], $c['password'], [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        $tz = preg_match('/^[+-]\d{2}:\d{2}$/', $c['db_timezone'] ?? '') ? $c['db_timezone'] : '+07:00';
+        $p->exec("SET time_zone = '$tz'");
+    } catch (PDOException $e) {
+        error_log('UniCashier koneksi gagal: ' . $e->getMessage());
+        fail(500, 'DB_TIDAK_TERHUBUNG', 'Koneksi MySQL gagal. Periksa XAMPP dan api/config.php.');
+    }
+    return $p;
+}
+
+/** Jalankan endpoint dengan penanganan error seragam. */
+function run_api(callable $fn): void {
+    try {
+        $fn();
+    } catch (HttpError $e) {
+        fail($e->status, $e->codeName, $e->getMessage(), $e->details);
+    } catch (PDOException $e) {
+        $state = $e->errorInfo[0] ?? '';
+        $no = (int)($e->errorInfo[1] ?? 0);
+        if ($state === '45000') fail(409, 'ATURAN_DATA', (string)($e->errorInfo[2] ?? 'Operasi ditolak oleh aturan database.'));
+        if ($no === 1062) fail(409, 'DATA_GANDA', 'Data yang sama sudah ada (SKU/barcode/nama harus unik).');
+        if ($no === 1451 || $no === 1452) fail(409, 'RELASI_DATA', 'Data masih terkait dengan data lain atau referensinya tidak ada.');
+        error_log('UniCashier SQL error: ' . $e->getMessage());
+        fail(500, 'SERVER_ERROR', 'Terjadi kesalahan server. Periksa log error PHP.');
+    } catch (Throwable $e) {
+        error_log('UniCashier error: ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine());
+        fail(500, 'SERVER_ERROR', 'Terjadi kesalahan server. Periksa log error PHP.');
+    }
+}
+
+/** Transaksi database dengan retry otomatis untuk deadlock/lock-timeout. */
+function with_tx(callable $fn, int $retries = 3) {
+    $db = pdo();
+    for ($i = 1; ; $i++) {
+        try {
+            $db->beginTransaction();
+            $r = $fn($db);
+            $db->commit();
+            return $r;
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            $no = ($e instanceof PDOException) ? (int)($e->errorInfo[1] ?? 0) : 0;
+            if (in_array($no, [1213, 1205], true) && $i < $retries) { usleep(random_int(20000, 90000)); continue; }
+            throw $e;
+        }
+    }
+}
+
+function auth_mode(): string { return (cfg()['auth_mode'] ?? 'login') === 'demo' ? 'demo' : 'login'; }
+
+/** Mulai sesi PHP dengan cookie aman (HttpOnly, SameSite=Lax). */
+function auth_start(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) return;
+    session_name('UNICASHIER');
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+    session_start();
+}
+
+/** Muat konteks (usaha, cabang, pengguna, peran) dari database untuk satu pengguna. */
+function load_context(string $where, $arg): ?array {
+    $c = cfg(); $usaha = (int)$c['demo_usaha_id']; $cabang = (int)$c['demo_cabang_id'];
+    $db = pdo();
+    $st = $db->prepare("SELECT p.id_pengguna, p.nama_lengkap, r.kode_peran
+        FROM pengguna p
+        JOIN anggota_usaha a ON a.id_pengguna=p.id_pengguna AND a.id_usaha=? AND a.status='aktif'
+        JOIN peran r ON r.id_peran=a.id_peran
+        WHERE $where AND p.status='aktif'");
+    $st->execute([$usaha, $arg]);
+    $u = $st->fetch();
+    if (!$u) return null;
+    $st = $db->prepare("SELECT c.nama_cabang, us.nama_usaha FROM cabang c JOIN usaha us ON us.id_usaha=c.id_usaha
+        WHERE c.id_cabang=? AND c.id_usaha=? AND c.status='aktif' AND us.status='aktif'");
+    $st->execute([$cabang, $usaha]);
+    $cb = $st->fetch();
+    if (!$cb) throw new HttpError(500, 'KONTEKS_TIDAK_VALID', 'Usaha/cabang di api/config.php tidak ditemukan di database.');
+    return [
+        'usaha' => $usaha, 'cabang' => $cabang, 'user_id' => (int)$u['id_pengguna'],
+        'user_name' => $u['nama_lengkap'], 'role' => $u['kode_peran'] === 'OWNER' ? 'Owner' : 'Admin',
+        'nama_usaha' => $cb['nama_usaha'], 'nama_cabang' => $cb['nama_cabang'],
+    ];
+}
+
+function session_payload(array $c): array {
+    return ['role' => $c['role'], 'userId' => (string)$c['user_id'], 'userName' => $c['user_name'], 'usaha' => $c['nama_usaha'], 'cabang' => $c['nama_cabang']];
+}
+
+/** Konteks permintaan saat ini: dari sesi login, atau (mode demo) dari header X-Demo-Role. */
+function ctx(): array {
+    static $x = null;
+    if ($x !== null) return $x;
+    $c = cfg();
+    if (auth_mode() === 'login') {
+        auth_start();
+        $uid = (int)($_SESSION['uid'] ?? 0);
+        session_write_close(); // lepas kunci sesi agar permintaan paralel (sinkronisasi) tidak saling menunggu
+        if ($uid <= 0) throw new HttpError(401, 'BELUM_LOGIN', 'Silakan masuk terlebih dahulu.');
+        $u = load_context('p.id_pengguna=?', $uid);
+        if (!$u) throw new HttpError(401, 'SESI_TIDAK_VALID', 'Sesi berakhir atau akun tidak aktif. Silakan masuk kembali.');
+    } else {
+        $hdr = $_SERVER['HTTP_X_DEMO_ROLE'] ?? 'Admin';
+        $email = ($hdr === 'Owner') ? $c['demo_owner_email'] : $c['demo_admin_email'];
+        $u = load_context('p.email=?', $email);
+        if (!$u) throw new HttpError(500, 'PENGGUNA_DEMO_HILANG', 'Pengguna demo belum ada. Import database/03_demo_data.sql pada database baru.');
+    }
+    pdo()->exec('SET @uc_user_id=' . (int)$u['user_id']);
+    return $x = $u;
+}
+
+function require_role(string ...$roles): void {
+    if (!in_array(ctx()['role'], $roles, true)) {
+        throw new HttpError(403, 'DILARANG', 'Peran ' . ctx()['role'] . ' tidak berhak melakukan tindakan ini.');
+    }
+}
+
+function method_is(string ...$m): bool { return in_array($_SERVER['REQUEST_METHOD'], $m, true); }
+function only_methods(string ...$allowed): void {
+    if (!in_array($_SERVER['REQUEST_METHOD'], $allowed, true)) {
+        header('Allow: ' . implode(', ', $allowed));
+        throw new HttpError(405, 'METODE_TIDAK_DIIZINKAN', 'Metode HTTP tidak diizinkan.');
+    }
+}
+
+
+// ---- Teks UTF-8 tanpa mewajibkan ekstensi mbstring ----
+function u_len(string $s): int { return function_exists('mb_strlen') ? mb_strlen($s, 'UTF-8') : (int)preg_match_all('/./su', $s); }
+function u_sub(string $s, int $start, int $len): string {
+    if (function_exists('mb_substr')) return mb_substr($s, $start, $len, 'UTF-8');
+    preg_match_all('/./su', $s, $m); return implode('', array_slice($m[0], $start, $len));
+}
+function u_upper(string $s): string { return function_exists('mb_strtoupper') ? mb_strtoupper($s, 'UTF-8') : strtoupper($s); }
+
+// ---- Uang: hitung dalam sen (integer) agar tidak ada galat floating point ----
+function cents($v): int { return (int)round(((float)$v) * 100); }
+function dec(int $cents): string { return number_format($cents / 100, 2, '.', ''); }
+function rp_num($v): float { return round((float)$v, 2); }
+
+// ---- Validasi input ----
+function v_str(array $d, string $k, int $max, bool $required = false): ?string {
+    $v = $d[$k] ?? null;
+    if ($v === null || $v === '') { if ($required) throw new HttpError(422, 'VALIDASI', "Field '$k' wajib diisi.", ['field'=>$k]); return null; }
+    if (!is_scalar($v)) throw new HttpError(422, 'VALIDASI', "Field '$k' tidak valid.", ['field'=>$k]);
+    $v = trim((string)$v);
+    if ($required && $v === '') throw new HttpError(422, 'VALIDASI', "Field '$k' wajib diisi.", ['field'=>$k]);
+    if (u_len($v) > $max) throw new HttpError(422, 'VALIDASI', "Field '$k' maksimal $max karakter.", ['field'=>$k]);
+    return $v === '' ? null : $v;
+}
+function v_num(array $d, string $k, float $min = 0, float $max = 1e12, bool $required = true): ?float {
+    $v = $d[$k] ?? null;
+    if ($v === null || $v === '') { if ($required) throw new HttpError(422, 'VALIDASI', "Field '$k' wajib diisi.", ['field'=>$k]); return null; }
+    if (!is_numeric($v)) throw new HttpError(422, 'VALIDASI', "Field '$k' harus berupa angka.", ['field'=>$k]);
+    $n = (float)$v;
+    if ($n < $min || $n > $max) throw new HttpError(422, 'VALIDASI', "Field '$k' di luar rentang yang diizinkan.", ['field'=>$k]);
+    return $n;
+}
+
+/** Catat aktivitas sensitif (audit). Jangan simpan rahasia di $detail. */
+function audit(string $aktivitas, ?string $entitas, ?int $idEntitas, array $detail = []): void {
+    $c = ctx();
+    $st = pdo()->prepare('INSERT INTO log_aktivitas(id_usaha,id_cabang,id_pengguna,aktivitas,entitas,id_entitas,detail,alamat_ip) VALUES(?,?,?,?,?,?,?,?)');
+    $st->execute([$c['usaha'], $c['cabang'], $c['user_id'], $aktivitas, $entitas, $idEntitas,
+        json_encode($detail, JSON_UNESCAPED_UNICODE), substr($_SERVER['REMOTE_ADDR'] ?? '', 0, 45)]);
+}
