@@ -1,5 +1,20 @@
 {
   "functions": {
-    "api/**/*.php": { "runtime": "vercel-php@0.7.1" }
-  }
+    "api/auth.php": { "runtime": "vercel-php@0.7.1" },
+    "api/categories.php": { "runtime": "vercel-php@0.7.1" },
+    "api/health.php": { "runtime": "vercel-php@0.7.1" },
+    "api/live.php": { "runtime": "vercel-php@0.7.1" },
+    "api/products.php": { "runtime": "vercel-php@0.7.1" },
+    "api/shifts.php": { "runtime": "vercel-php@0.7.1" },
+    "api/state.php": { "runtime": "vercel-php@0.7.1" },
+    "api/stock.php": { "runtime": "vercel-php@0.7.1" },
+    "api/transactions.php": { "runtime": "vercel-php@0.7.1" },
+    "api/users.php": { "runtime": "vercel-php@0.7.1" }
+  },
+  "redirects": [
+    { "source": "/api/lib/:path*", "destination": "/", "permanent": false },
+    { "source": "/api/config.php", "destination": "/", "permanent": false },
+    { "source": "/api/db.php", "destination": "/", "permanent": false },
+    { "source": "/api/response.php", "destination": "/", "permanent": false }
+  ]
 }
