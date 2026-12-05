@@ -1,11 +1,13 @@
 <?php
 // Konfigurasi lokal XAMPP. Ubah bila MySQL memakai port/password berbeda.
 return [
-    'host' => '127.0.0.1',
-    'port' => 3306,
-    'database' => 'unicashier',
-    'username' => 'root',
-    'password' => '',
+    'host' => getenv('DB_HOST') ?: '127.0.0.1',
+    'port' => (int) (getenv('DB_PORT') ?: 3306),
+    'database' => getenv('DB_NAME') ?: 'unicashier',
+    'username' => getenv('DB_USER') ?: 'root',
+    'password' => getenv('DB_PASS') !== false ? getenv('DB_PASS') : '',
+    'ssl' => getenv('DB_SSL') === '1',
+    'ssl_ca' => __DIR__ . '/ca.pem',
     // Konteks demo (BELUM ADA LOGIN). ID dari database/03_demo_data.sql pada database baru.
     'demo_usaha_id' => 1,
     'demo_cabang_id' => 1,
