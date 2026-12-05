@@ -29,11 +29,16 @@ function pdo(): PDO {
     $c = cfg();
     $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $c['host'], $c['port'], $c['database']);
     try {
-        $p = new PDO($dsn, $c['username'], $c['password'], [
+        $opts = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
+        ];
+        if (!empty($c['ssl'])) {
+            $opts[PDO::MYSQL_ATTR_SSL_CA] = $c['ssl_ca'];
+            $opts[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+        }
+        $p = new PDO($dsn, $c['username'], $c['password'], $opts);
         $tz = preg_match('/^[+-]\d{2}:\d{2}$/', $c['db_timezone'] ?? '') ? $c['db_timezone'] : '+07:00';
         $p->exec("SET time_zone = '$tz'");
     } catch (PDOException $e) {
@@ -84,10 +89,36 @@ function with_tx(callable $fn, int $retries = 3) {
 function auth_mode(): string { return (cfg()['auth_mode'] ?? 'login') === 'demo' ? 'demo' : 'login'; }
 
 /** Mulai sesi PHP dengan cookie aman (HttpOnly, SameSite=Lax). */
+/** Simpan sesi PHP di database agar tetap ada di hosting serverless (Vercel). */
+class DbSessionHandler implements SessionHandlerInterface {
+    public function open(string $path, string $name): bool { return true; }
+    public function close(): bool { return true; }
+    public function read(string $id): string|false {
+        $st = pdo()->prepare('SELECT data FROM php_sessions WHERE id = ? AND expires_at > NOW()');
+        $st->execute([$id]);
+        $d = $st->fetchColumn();
+        return $d === false ? '' : (string)$d;
+    }
+    public function write(string $id, string $data): bool {
+        $st = pdo()->prepare('REPLACE INTO php_sessions (id, data, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 43200 SECOND))');
+        return $st->execute([$id, $data]);
+    }
+    public function destroy(string $id): bool {
+        return pdo()->prepare('DELETE FROM php_sessions WHERE id = ?')->execute([$id]);
+    }
+    public function gc(int $max_lifetime): int|false {
+        $st = pdo()->prepare('DELETE FROM php_sessions WHERE expires_at < NOW()');
+        $st->execute();
+        return $st->rowCount();
+    }
+}
+
 function auth_start(): void {
     if (session_status() === PHP_SESSION_ACTIVE) return;
+    session_set_save_handler(new DbSessionHandler(), true);
     session_name('UNICASHIER');
-    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+    $https = !empty($_SERVER['HTTPS']) || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'secure' => $https, 'samesite' => 'Lax']);
     session_start();
 }
 
