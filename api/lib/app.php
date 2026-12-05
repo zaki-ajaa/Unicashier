@@ -86,6 +86,51 @@ function with_tx(callable $fn, int $retries = 3) {
     }
 }
 
+/** TiDB tidak mendukung trigger; di sana aplikasi mengerjakan sendiri pekerjaan trigger. */
+function emulate_triggers(): bool {
+    static $e = null;
+    if ($e === null) $e = stripos((string)pdo()->query('SELECT VERSION()')->fetchColumn(), 'tidb') !== false;
+    return $e;
+}
+
+/** Pengganti trg_produk_ai / trg_cabang_ai: siapkan baris stok 0 yang belum ada. */
+function ensure_stock_rows(PDO $db, int $usaha): void {
+    $db->prepare('INSERT INTO stok_cabang(id_cabang,id_produk,jumlah_stok)
+        SELECT c.id_cabang,p.id_produk,0 FROM cabang c JOIN produk p ON p.id_usaha=c.id_usaha
+        WHERE c.id_usaha=? AND NOT EXISTS (SELECT 1 FROM stok_cabang s WHERE s.id_cabang=c.id_cabang AND s.id_produk=p.id_produk)')
+       ->execute([$usaha]);
+}
+
+/** Pengganti trg_detail_transaksi_ai: validasi dan kurangi stok untuk satu baris penjualan. */
+function sale_stock_deduct(PDO $db, int $idTransaksi, int $idProduk, float $qty): void {
+    $st = $db->prepare('SELECT id_cabang FROM transaksi WHERE id_transaksi=?');
+    $st->execute([$idTransaksi]);
+    $cabang = (int)$st->fetchColumn();
+    $st = $db->prepare('SELECT pakai_stok FROM produk WHERE id_produk=?');
+    $st->execute([$idProduk]);
+    if (!(int)$st->fetchColumn()) return;
+    $st = $db->prepare('SELECT jumlah_stok FROM stok_cabang WHERE id_cabang=? AND id_produk=? FOR UPDATE');
+    $st->execute([$cabang, $idProduk]);
+    $row = $st->fetchColumn();
+    if ($row === false) {
+        $db->prepare('INSERT INTO stok_cabang(id_cabang,id_produk,jumlah_stok) VALUES(?,?,0)')->execute([$cabang, $idProduk]);
+        $row = 0;
+    }
+    $before = (float)$row; $after = $before - $qty;
+    if ($before < $qty) throw new HttpError(409, 'ATURAN_DATA', 'Stok tidak mencukupi pada cabang transaksi');
+    $db->prepare('UPDATE stok_cabang SET jumlah_stok=? WHERE id_cabang=? AND id_produk=?')->execute([$after, $cabang, $idProduk]);
+    $db->prepare("INSERT INTO riwayat_stok(id_cabang,id_produk,tipe,jumlah_perubahan,stok_sebelum,stok_sesudah,referensi_tipe,referensi_id,catatan)
+        VALUES(?,?,'penjualan',?,?,?,'transaksi',?,'Pengurangan stok dari penjualan')")
+       ->execute([$cabang, $idProduk, -$qty, $before, $after, $idTransaksi]);
+}
+
+/** Pengganti trg_transaksi_status_au. */
+function log_status_change(PDO $db, int $idTransaksi, string $lama, string $baru, ?int $userId, ?string $alasan): void {
+    if ($lama === $baru) return;
+    $db->prepare('INSERT INTO riwayat_status_transaksi(id_transaksi,status_sebelumnya,status_baru,id_pengguna,alasan) VALUES(?,?,?,?,?)')
+       ->execute([$idTransaksi, $lama, $baru, $userId, $alasan]);
+}
+
 function auth_mode(): string { return (cfg()['auth_mode'] ?? 'login') === 'demo' ? 'demo' : 'login'; }
 
 /** Mulai sesi PHP dengan cookie aman (HttpOnly, SameSite=Lax). */

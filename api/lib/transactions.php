@@ -49,6 +49,7 @@ function tx_confirm_locked(PDO $db, array $c, array $t, array $payments, array $
     foreach ($rows as $r) $ins->execute([$t['id_transaksi'], $r['metode'], dec($r['alok']), dec($r['terima']), dec($r['kembali']), $r['ref'], $shift['id_shift']]);
     $db->prepare("UPDATE transaksi SET status='Selesai', dikonfirmasi_pada=NOW(), id_pengguna_konfirmasi=? WHERE id_transaksi=?")
        ->execute([$c['user_id'], $t['id_transaksi']]);
+    if (emulate_triggers()) log_status_change($db, (int)$t['id_transaksi'], 'Menunggu', 'Selesai', (int)$c['user_id'], null);
     audit('transaksi.konfirmasi', 'transaksi', (int)$t['id_transaksi'], ['nomor'=>$t['nomor_transaksi'], 'total'=>(float)$t['total_akhir'],
         'metode'=>array_column($rows, 'metode')]);
 }
@@ -124,6 +125,7 @@ function tx_create(array $d, array $c): array {
             foreach ($merged as $pid => $qty) { // trigger trg_detail_transaksi_ai mengurangi stok & menolak bila kurang
                 $p = $prod[$pid];
                 $ins->execute([$idTx, $pid, $p['nama_produk'], $p['sku'], $qty, $p['harga_jual'], $p['harga_modal'], dec($lines[$pid]), dec($lines[$pid])]);
+                if (emulate_triggers()) sale_stock_deduct($db, $idTx, (int)$pid, (float)$qty);
             }
             if ($confirm !== null) {
                 $t = ['id_transaksi'=>$idTx, 'nomor_transaksi'=>$nomor, 'status'=>'Menunggu', 'total_akhir'=>dec($total)];
@@ -176,6 +178,7 @@ function tx_cancel(string $nomor, string $aksi, array $d, array $c): array {
         stock_restore($db, (int)$t['id_cabang'], (int)$t['id_transaksi'], $aksi === 'refund' ? 'refund' : 'void', $alasan, $c['user_id']);
         if ($aksi !== 'batal') $db->prepare("UPDATE pembayaran SET status='dikembalikan' WHERE id_transaksi=? AND status='berhasil'")->execute([$t['id_transaksi']]);
         $db->prepare('UPDATE transaksi SET status=?, alasan_pembatalan=? WHERE id_transaksi=?')->execute([$baru, $alasan, $t['id_transaksi']]);
+        if (emulate_triggers()) log_status_change($db, (int)$t['id_transaksi'], (string)$t['status'], $baru, (int)$c['user_id'], $alasan);
         audit('transaksi.' . $aksi, 'transaksi', (int)$t['id_transaksi'], ['nomor'=>$nomor, 'alasan'=>$alasan, 'total'=>(float)$t['total_akhir']]);
     });
     return tx_find($c, $nomor);

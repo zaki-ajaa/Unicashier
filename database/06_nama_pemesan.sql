@@ -1,4 +1,4 @@
--- Migrasi sekali jalan dari skema lama ke skema web yang sedang digunakan.
+git branch-- Migrasi sekali jalan dari skema lama ke skema web yang sedang digunakan.
 -- Database baru: tidak perlu file ini; gunakan 01, 02, dan 03.
 USE unicashier;
 SET NAMES utf8mb4;
