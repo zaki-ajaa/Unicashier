@@ -76,7 +76,7 @@ const UC_PECAHAN = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500];
 function shift_open_row(PDO $db, array $c, bool $share = false): ?array {
     $sql = "SELECT s.id_shift, s.id_pengguna, s.kas_awal, UNIX_TIMESTAMP(s.waktu_buka)*1000 AS at_ms, u.nama_lengkap
             FROM shift_kasir s JOIN pengguna u ON u.id_pengguna=s.id_pengguna
-            WHERE s.id_cabang=? AND s.status='terbuka' ORDER BY s.waktu_buka DESC, s.id_shift DESC LIMIT 1" . ($share ? ' LOCK IN SHARE MODE' : '');
+            WHERE s.id_cabang=? AND s.status='terbuka' ORDER BY s.waktu_buka DESC, s.id_shift DESC LIMIT 1" . ($share ? ' FOR UPDATE' : '');
     $st = $db->prepare($sql);
     $st->execute([$c['cabang']]);
     $r = $st->fetch();
